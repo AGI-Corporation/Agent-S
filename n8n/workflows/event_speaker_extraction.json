@@ -1,0 +1,369 @@
+{
+  "name": "Event & Speaker Extraction Network",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "1",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [\n  {\n    json: {\n      sources: [\n        { url: \"https://example.com/events/conf-2025\" },\n        { url: \"https://example.com/events/summit-2025\" }\n      ]\n    }\n  }\n];"
+      },
+      "id": "2",
+      "name": "Seed Sources",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "splitOutItems",
+        "propertyName": "sources"
+      },
+      "id": "3",
+      "name": "Split Sources",
+      "type": "n8n-nodes-base.itemLists",
+      "typeVersion": 1,
+      "position": [
+        480,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{$json.url}}",
+        "responseFormat": "string",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "4",
+      "name": "Fetch Event Page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        720,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "headerAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.OPENAI_API_KEY}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "jsonParameters": true,
+        "bodyParametersJson": "={\n  \"model\": \"gpt-4o-mini\",\n  \"response_format\": { \"type\": \"json_object\" },\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"Extract event metadata from HTML. Return JSON with fields: external_id, name, start_at, end_at, location, source_url, raw_payload. external_id must be stable (hash of name+start_at+source_url is ok). raw_payload should include any structured details you found.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": "=Event page URL: {{$json.url}}\\n\\nHTML: {{$json.body}}"\n    }\n  ]\n}"
+      },
+      "id": "5",
+      "name": "Extract Event Agent",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        980,
+        -140
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "headerAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.OPENAI_API_KEY}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "jsonParameters": true,
+        "bodyParametersJson": "={\n  \"model\": \"gpt-4o-mini\",\n  \"response_format\": { \"type\": \"json_object\" },\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"Extract speaker data from HTML. Return JSON with field speakers (array). Each speaker includes external_id, name, title, company, bio, avatar_url, source_url, role, raw_payload. external_id must be stable (hash of name+company+source_url is ok).\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": "=Event page URL: {{$json.url}}\\n\\nHTML: {{$json.body}}"\n    }\n  ]\n}"
+      },
+      "id": "6",
+      "name": "Extract Speakers Agent",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        980,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = JSON.parse($json.body);\nconst content = raw.choices?.[0]?.message?.content || '{}';\nconst eventData = JSON.parse(content);\nreturn [{ json: { event: eventData } }];"
+      },
+      "id": "7",
+      "name": "Parse Event JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1220,
+        -140
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = JSON.parse($json.body);\nconst content = raw.choices?.[0]?.message?.content || '{}';\nconst speakerPayload = JSON.parse(content);\nreturn [{ json: { speakers: speakerPayload.speakers || [] } }];"
+      },
+      "id": "8",
+      "name": "Parse Speakers JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1220,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO events (external_id, name, start_at, end_at, location, source_url, raw_payload, updated_at)\nVALUES ({{ $json.event.external_id }}, {{ $json.event.name }}, {{ $json.event.start_at }}, {{ $json.event.end_at }}, {{ $json.event.location }}, {{ $json.event.source_url }}, {{ $json.event.raw_payload | json }}, NOW())\nON CONFLICT (external_id) DO UPDATE\nSET name = EXCLUDED.name,\n    start_at = EXCLUDED.start_at,\n    end_at = EXCLUDED.end_at,\n    location = EXCLUDED.location,\n    source_url = EXCLUDED.source_url,\n    raw_payload = EXCLUDED.raw_payload,\n    updated_at = NOW()\nRETURNING id, external_id;"
+      },
+      "id": "9",
+      "name": "Upsert Event",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        1460,
+        -140
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "postgres_shared",
+          "name": "Shared Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "multiplex"
+      },
+      "id": "10",
+      "name": "Merge Event + Speakers",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2,
+      "position": [
+        1460,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "splitOutItems",
+        "propertyName": "speakers",
+        "options": {
+          "includeOtherFields": true
+        }
+      },
+      "id": "11",
+      "name": "Split Speakers",
+      "type": "n8n-nodes-base.itemLists",
+      "typeVersion": 1,
+      "position": [
+        1700,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO speakers (external_id, name, title, company, bio, avatar_url, source_url, raw_payload, updated_at)\nVALUES ({{ $json.external_id }}, {{ $json.name }}, {{ $json.title }}, {{ $json.company }}, {{ $json.bio }}, {{ $json.avatar_url }}, {{ $json.source_url }}, {{ $json.raw_payload | json }}, NOW())\nON CONFLICT (external_id) DO UPDATE\nSET name = EXCLUDED.name,\n    title = EXCLUDED.title,\n    company = EXCLUDED.company,\n    bio = EXCLUDED.bio,\n    avatar_url = EXCLUDED.avatar_url,\n    source_url = EXCLUDED.source_url,\n    raw_payload = EXCLUDED.raw_payload,\n    updated_at = NOW()\nRETURNING id, external_id;"
+      },
+      "id": "12",
+      "name": "Upsert Speaker",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        1940,
+        140
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "postgres_shared",
+          "name": "Shared Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO event_speakers (event_id, speaker_id, role)\nSELECT e.id, s.id, {{ $json.role }}\nFROM events e\nJOIN speakers s ON s.external_id = {{ $json.external_id }}\nWHERE e.external_id = {{ $json.event.external_id }}\nON CONFLICT DO NOTHING;"
+      },
+      "id": "13",
+      "name": "Link Event Speaker",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        2180,
+        140
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "postgres_shared",
+          "name": "Shared Postgres"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Seed Sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Seed Sources": {
+      "main": [
+        [
+          {
+            "node": "Split Sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Sources": {
+      "main": [
+        [
+          {
+            "node": "Fetch Event Page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Event Page": {
+      "main": [
+        [
+          {
+            "node": "Extract Event Agent",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Extract Speakers Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Event Agent": {
+      "main": [
+        [
+          {
+            "node": "Parse Event JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Speakers Agent": {
+      "main": [
+        [
+          {
+            "node": "Parse Speakers JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Event JSON": {
+      "main": [
+        [
+          {
+            "node": "Upsert Event",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Merge Event + Speakers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Speakers JSON": {
+      "main": [
+        [
+          {
+            "node": "Merge Event + Speakers",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge Event + Speakers": {
+      "main": [
+        [
+          {
+            "node": "Split Speakers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Speakers": {
+      "main": [
+        [
+          {
+            "node": "Upsert Speaker",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Speaker": {
+      "main": [
+        [
+          {
+            "node": "Link Event Speaker",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
